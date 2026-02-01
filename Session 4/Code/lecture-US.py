@@ -1,97 +1,102 @@
 import time
 import board
 import digitalio
+import pulseio
 
-class GroveUltrasonicRanger:
-    """Classe (objet) pour le capteur à ultrasons Grove (1 pin SIG)"""
-    
-    def __init__(self, sig_pin):
-        """
-        Initialise le capteur ultrason
-        :param sig_pin: broche GPIO pour le signal (trigger et echo)
-        """
-        self.sig_pin = sig_pin
-    
-    def get_distance(self):
-        """
-        Mesure la distance en centimètres
-        :return: distance en cm
-        """
-        # Configure la broche en sortie pour envoyer le trigger
-        sig = digitalio.DigitalInOut(self.sig_pin)
-        sig.direction = digitalio.Direction.OUTPUT
-        
-        # Envoie une impulsion de 10µs sur SIG
-        sig.value = False
-        time.sleep(0.000002)  # 2µs
-        sig.value = True
-        time.sleep(0.00001)   # 10µs
-        sig.value = False
-        
-        # Configure la broche en entrée pour recevoir l'écho
-        sig.direction = digitalio.Direction.INPUT
-        
-        # Attend le début de l'impulsion d'écho (HIGH)
-        timeout = time.monotonic() + 0.1  # Timeout de 100ms
-        while not sig.value:
-            if time.monotonic() > timeout:
-                sig.deinit()
-                return -1  # Timeout, pas de réponse
-        
-        # Mesure le début de l'impulsion
-        start_time = time.monotonic()
-        
-        # Attend la fin de l'impulsion d'écho (LOW)
-        timeout = time.monotonic() + 0.1
-        while sig.value:
-            if time.monotonic() > timeout:
-                sig.deinit()
-                return -1  # Timeout
-        
-        # Mesure la fin de l'impulsion
-        end_time = time.monotonic()
-        
-        # Libère la broche
-        sig.deinit()
-        
-        # Calcule la durée de l'impulsion en secondes
-        pulse_duration = end_time - start_time
-        
-        # Calcule la distance en cm
-        # Vitesse du son = 343 m/s = 34300 cm/s
-        # Distance = (durée en secondes * vitesse) / 2 (aller-retour)
-        distance = (pulse_duration * 34300) / 2
-        
-        return distance
+# ------------------------------------------------------------------
+# Paramètres globaux
+# ------------------------------------------------------------------
+SIG_PIN = board.GP17               # Broche SIG du Grove 4
+MAX_DISTANCE_CM = 350              # Filtrage optionnel
+TIMEOUT_MS = 70                    # Timeout maximal (≈ 70 ms ≈ 12 m)
+
+# Vitesse du son (cm / s) et facteur de conversion µs → cm
+SOUND_SPEED_CM_S = 34300.0
+US_TO_CM_FACTOR = SOUND_SPEED_CM_S / 2_000_000.0   # ≈ 0.01715 cm/µs
 
 
-# Configuration pour le connecteur Grove 4 sur Maker Pi RP2040
-# Grove 4 utilise GP17 pour le signal (SIG)
-SIG_PIN = board.GP17
+# ------------------------------------------------------------------
+# Fonctions utilitaires
+# ------------------------------------------------------------------
+def send_trigger(sig_pin):
+    """
+    Envoie l’impulsion de 10 µs requise par le capteur.
+    Le pin est configuré en sortie puis libéré immédiatement.
+    """
+    trig = digitalio.DigitalInOut(sig_pin)
+    trig.direction = digitalio.Direction.OUTPUT
+    trig.value = False
+    time.sleep(0.000002)          # 2 µs (pré‑trigger)
+    trig.value = True
+    time.sleep(0.000010)          # 10 µs (trigger)
+    trig.value = False
+    trig.deinit()                  # libère le pin pour le PulseIn
 
-# Initialise le capteur
-sensor = GroveUltrasonicRanger(SIG_PIN)
 
-print("Capteur ultrason Grove - Maker Pi RP2040")
-print("Connecteur Grove 4")
-print("Signal: GP17")
-print("-" * 40)
+def measure_pulse(sig_pin, timeout_ms):
+    """
+    Crée un PulseIn sur le même pin, attend l’écho et renvoie
+    la durée de l’impulsion en microsecondes.
+    Retourne -1 si le timeout est atteint.
+    """
+    pulse = pulseio.PulseIn(
+        sig_pin,
+        maxlen=1,          # on ne garde que la première impulsion
+        idle_state=False   # niveau au repos = LOW
+    )
 
-# Boucle de mesure
+    start = time.monotonic()
+    while len(pulse) == 0:
+        if (time.monotonic() - start) * 1000 > timeout_ms:
+            pulse.deinit()
+            return -1          # timeout → aucune réponse
+    # Impulsion reçue
+    pulse_us = pulse[0]           # durée en µs
+    pulse.deinit()
+    return pulse_us
+
+
+def distance_from_pulse(pulse_us):
+    """Convertit une durée (µs) en distance (cm)."""
+    return pulse_us * US_TO_CM_FACTOR
+
+
+def read_distance(sig_pin, timeout_ms=TIMEOUT_MS):
+    """
+    Procédure complète : trigger → mesure → conversion.
+    Retourne la distance en cm ou -1 si le capteur ne répond pas.
+    """
+    send_trigger(sig_pin)
+    pulse_us = measure_pulse(sig_pin, timeout_ms)
+    if pulse_us == -1:
+        return -1
+    return distance_from_pulse(pulse_us)
+
+
+# ------------------------------------------------------------------
+# Boucle principale
+# ------------------------------------------------------------------
+print("=== Grove Ultrasonic Ranger – Maker Pi RP2040 ===")
+print("Connecteur Grove 4 → SIG = GP17")
+print("-" * 45)
+
 while True:
     try:
-        distance = sensor.get_distance()
-        
-        if distance > 0 and distance < 500:  # Filtre les valeurs aberrantes
-            print(f"Distance: {distance:.1f} cm")
+        dist = read_distance(SIG_PIN)
+
+        if 0 < dist < MAX_DISTANCE_CM:
+            print(f"Distance : {dist:.1f} cm")
+        elif dist == -1:
+            print("Timeout / pas de réponse")
         else:
-            print("Hors portée ou erreur de mesure")
-        
-        time.sleep(0.2)  # Mesure toutes les 500ms
-        
+            print("Hors portée ou valeur aberrante")
+
+        # 200 ms entre deux mesures (modifiable)
+        time.sleep(0.2)
+
     except KeyboardInterrupt:
-        print("\nArrêt du programme")
+        print("\nProgramme interrompu par l'utilisateur.")
         break
-    except Exception as e:
-        print(f"Erreur: {e}")
+    except Exception as exc:          # pragma: no cover
+        print(f"Erreur inattendue : {exc}")
         time.sleep(0.2)
