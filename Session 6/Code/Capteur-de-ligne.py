@@ -4,8 +4,8 @@ import time
 
 # -------------------------------------------------------
 # Grove Line Finder v1.1 — Maker Pi RP2040
-# Les GPIO des capteurs correspondent au câbles jaunes
-# des connecteurs grove. Respectivement :
+# Les GPIO des capteurs correspondent aux câbles jaunes
+# des connecteurs Grove. Respectivement :
 # Connecteur Grove 1 > GP1
 # Connecteur Grove 2 > GP3
 # Connecteur Grove 3 > GP5
